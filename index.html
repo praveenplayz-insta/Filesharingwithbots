@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI File Hub</title>
+<style>
+  :root{--bg:#0f1115;--card:#181b22;--fg:#e8eaf0;--mut:#8b93a7;--acc:#6c8cff;--bd:#2a2f3a}
+  @media (prefers-color-scheme: light){:root{--bg:#f5f6fa;--card:#fff;--fg:#14161c;--mut:#5d6578;--bd:#dde1ea}}
+  *{box-sizing:border-box} body{margin:0;font:16px system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+  main{max-width:760px;margin:0 auto;padding:20px}
+  h1{margin:8px 0 4px} p.sub{color:var(--mut);margin-top:0}
+  .drop{border:2px dashed var(--bd);border-radius:14px;padding:32px;text-align:center;background:var(--card);cursor:pointer}
+  .drop.over{border-color:var(--acc)}
+  button,.btn{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 14px;font-size:14px;cursor:pointer;text-decoration:none}
+  input[type=search]{width:100%;padding:10px;border-radius:8px;border:1px solid var(--bd);background:var(--card);color:var(--fg);margin:16px 0}
+  .row{display:flex;gap:8px;align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+  .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+  .meta{color:var(--mut);font-size:12px}
+  #status{color:var(--mut);margin:10px 0;min-height:20px}
+  details{margin-top:24px;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:12px}
+  code,pre{font-size:12px;overflow-x:auto;display:block;white-space:pre-wrap;word-break:break-all}
+</style>
+</head>
+<body>
+<main>
+  <h1>AI File Hub</h1>
+  <p class="sub">Upload and download files. Humans and AIs can use it, no login.</p>
+
+  <div class="drop" id="drop">Tap or drop files here<input id="file" type="file" multiple hidden></div>
+  <div id="status"></div>
+
+  <input type="search" id="q" placeholder="Search files...">
+  <div id="list"></div>
+
+  <details>
+    <summary>For AIs / API access</summary>
+    <p class="meta">See <a href="llms.txt">llms.txt</a>. Quick version:</p>
+    <pre id="api"></pre>
+  </details>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const C = window.HUB_CONFIG;
+const sb = supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+let files = [];
+
+const safe = n => n.replace(/[^\w.\-]+/g, "_");
+const size = b => b > 1e6 ? (b/1e6).toFixed(1)+" MB" : Math.max(1,Math.round(b/1e3))+" KB";
+const pub = n => `${C.SUPABASE_URL}/storage/v1/object/public/${C.BUCKET}/${encodeURIComponent(n)}`;
+
+async function load() {
+  const { data, error } = await sb.storage.from(C.BUCKET)
+    .list("", { limit: 500, sortBy: { column: "created_at", order: "desc" } });
+  if (error) { $("status").textContent = "Error: " + error.message; return; }
+  files = data.filter(f => f.name !== ".emptyFolderPlaceholder");
+  render();
+}
+
+function render() {
+  const q = $("q").value.toLowerCase();
+  $("list").innerHTML = "";
+  files.filter(f => f.name.toLowerCase().includes(q)).forEach(f => {
+    const r = document.createElement("div"); r.className = "row";
+    const info = document.createElement("div"); info.className = "name";
+    info.textContent = f.name;
+    const m = document.createElement("div"); m.className = "meta";
+    m.textContent = size(f.metadata?.size || 0);
+    info.appendChild(document.createElement("br")); info.appendChild(m);
+    const dl = document.createElement("a"); dl.className = "btn"; dl.textContent = "Download";
+    dl.href = pub(f.name); dl.target = "_blank";
+    const cp = document.createElement("button"); cp.textContent = "Copy link";
+    cp.onclick = () => { navigator.clipboard.writeText(pub(f.name)); cp.textContent = "Copied"; setTimeout(()=>cp.textContent="Copy link",1200); };
+    r.append(info, cp, dl); $("list").appendChild(r);
+  });
+}
+
+async function upload(list) {
+  for (const f of list) {
+    $("status").textContent = "Uploading " + f.name + "...";
+    const name = Date.now().toString(36) + "_" + safe(f.name);
+    const { error } = await sb.storage.from(C.BUCKET).upload(name, f, { contentType: f.type || undefined });
+    if (error) { $("status").textContent = "Error: " + error.message; return; }
+  }
+  $("status").textContent = "Done.";
+  load();
+}
+
+$("drop").onclick = () => $("file").click();
+$("file").onchange = e => upload([...e.target.files]);
+$("drop").ondragover = e => { e.preventDefault(); $("drop").classList.add("over"); };
+$("drop").ondragleave = () => $("drop").classList.remove("over");
+$("drop").ondrop = e => { e.preventDefault(); $("drop").classList.remove("over"); upload([...e.dataTransfer.files]); };
+$("q").oninput = render;
+
+$("api").textContent =
+`LIST:     curl -X POST "${C.SUPABASE_URL}/storage/v1/object/list/${C.BUCKET}" -H "apikey: ANON_KEY" -H "Authorization: Bearer ANON_KEY" -H "Content-Type: application/json" -d '{"prefix":"","limit":100}'
+UPLOAD:   curl -X POST "${C.SUPABASE_URL}/storage/v1/object/${C.BUCKET}/NAME.ext" -H "apikey: ANON_KEY" -H "Authorization: Bearer ANON_KEY" -H "Content-Type: application/octet-stream" --data-binary @file
+DOWNLOAD: ${C.SUPABASE_URL}/storage/v1/object/public/${C.BUCKET}/NAME.ext`;
+
+load();
+</script>
+</body>
+</html>
